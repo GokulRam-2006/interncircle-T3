@@ -1,0 +1,121 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+from pathlib import Path
+
+# 1. Load data
+FILE = "ecommerce_sales_dataset.csv"
+df = pd.read_csv(FILE)
+df["Order_Date"] = pd.to_datetime(df["Order_Date"], errors="coerce")
+
+# 2. Data cleaning
+df = df.drop_duplicates()
+df = df.dropna(subset=["Order_Date", "Customer_ID", "Revenue"])
+df["Quantity"] = pd.to_numeric(df["Quantity"], errors="coerce").fillna(0)
+df["Revenue"] = pd.to_numeric(df["Revenue"], errors="coerce").fillna(0)
+df = df[df["Revenue"] >= 0]
+
+# 3. Feature engineering and date extraction
+df["Year"] = df["Order_Date"].dt.year
+df["Month"] = df["Order_Date"].dt.month
+df["Month_Name"] = df["Order_Date"].dt.strftime("%b")
+df["Year_Month"] = df["Order_Date"].dt.to_period("M").astype(str)
+df["Day"] = df["Order_Date"].dt.day
+df["Weekday"] = df["Order_Date"].dt.day_name()
+df["Net_Unit_Price"] = df["Unit_Price"] * (1 - df["Discount"])
+df["Calculated_Revenue"] = df["Quantity"] * df["Net_Unit_Price"]
+
+# 4. Sales trend calculations
+monthly_sales = df.groupby("Year_Month", as_index=False)["Revenue"].sum()
+monthly_sales["MoM_Growth_%"] = monthly_sales["Revenue"].pct_change() * 100
+yearly_sales = df.groupby("Year", as_index=False)["Revenue"].sum()
+product_sales = df.groupby("Product", as_index=False).agg(
+    Revenue=("Revenue", "sum"), Units_Sold=("Quantity", "sum"), Orders=("Order_ID", "nunique"))
+region_sales = df.groupby("Region", as_index=False)["Revenue"].sum()
+
+# 5. Customer segmentation using RFM-style metrics
+snapshot_date = df["Order_Date"].max() + pd.Timedelta(days=1)
+customer = df.groupby("Customer_ID").agg(
+    Recency_Days=("Order_Date", lambda x: (snapshot_date - x.max()).days),
+    Frequency=("Order_ID", "nunique"),
+    Monetary=("Revenue", "sum")
+).reset_index()
+
+# Simple, transparent segment rules
+customer["Segment"] = np.select(
+    [
+        (customer["Frequency"] >= customer["Frequency"].quantile(.75)) &
+        (customer["Monetary"] >= customer["Monetary"].quantile(.75)),
+        customer["Recency_Days"] <= customer["Recency_Days"].quantile(.25),
+        customer["Recency_Days"] >= customer["Recency_Days"].quantile(.75)
+    ],
+    ["High Value", "Recent", "At Risk"],
+    default="Regular"
+)
+segment_summary = customer.groupby("Segment", as_index=False).agg(
+    Customers=("Customer_ID", "count"),
+    Revenue=("Monetary", "sum"),
+    Avg_Frequency=("Frequency", "mean")
+)
+segment_summary["Revenue_Share_%"] = segment_summary["Revenue"] / customer["Monetary"].sum() * 100
+
+# 6. Pivot tables
+pivot_product_region = pd.pivot_table(
+    df, values="Revenue", index="Product", columns="Region",
+    aggfunc="sum", fill_value=0, margins=True
+)
+pivot_month_category = pd.pivot_table(
+    df, values="Revenue", index="Year_Month", columns="Category",
+    aggfunc="sum", fill_value=0
+)
+
+# 7. Export tables
+monthly_sales.to_csv("monthly_sales_trend.csv", index=False)
+yearly_sales.to_csv("yearly_sales_summary.csv", index=False)
+product_sales.to_csv("product_performance.csv", index=False)
+segment_summary.to_csv("customer_segment_summary.csv", index=False)
+customer.to_csv("customer_level_rfm_segments.csv", index=False)
+pivot_product_region.to_csv("pivot_product_by_region.csv")
+pivot_month_category.to_csv("pivot_month_by_category.csv")
+
+# 8. Visualizations
+plt.figure(figsize=(12,5))
+plt.plot(monthly_sales["Year_Month"], monthly_sales["Revenue"], marker="o")
+plt.xticks(rotation=70)
+plt.title("Monthly Revenue Trend")
+plt.xlabel("Month")
+plt.ylabel("Revenue")
+plt.tight_layout()
+plt.savefig("monthly_revenue_trend.png", dpi=160)
+plt.show()
+
+plt.figure(figsize=(8,5))
+product_sales.sort_values("Revenue").plot(kind="barh", x="Product", y="Revenue", legend=False)
+plt.title("Revenue by Product")
+plt.xlabel("Revenue")
+plt.tight_layout()
+plt.savefig("product_revenue.png", dpi=160)
+plt.show()
+
+plt.figure(figsize=(8,5))
+segment_summary.plot(kind="bar", x="Segment", y="Customers", legend=False)
+plt.title("Customers by Segment")
+plt.ylabel("Number of Customers")
+plt.tight_layout()
+plt.savefig("customer_segments.png", dpi=160)
+plt.show()
+
+# 9. KPI summary
+print("Total Revenue:", round(df["Revenue"].sum(), 2))
+print("Total Orders:", df["Order_ID"].nunique())
+print("Unique Customers:", df["Customer_ID"].nunique())
+print("Average Order Value:", round(df["Revenue"].sum()/df["Order_ID"].nunique(), 2))
+print("Top Product:", product_sales.sort_values("Revenue", ascending=False).iloc[0]["Product"])
+print("Customer segments:")
+print(segment_summary.sort_values("Revenue", ascending=False).to_string(index=False))
+
+print("\\nBusiness recommendations:")
+print("1. Retain At Risk customers with targeted reminders and personalized offers.")
+print("2. Reward High Value customers through loyalty benefits and early access.")
+print("3. Review monthly revenue dips and align campaigns/inventory with seasonal demand.")
+print("4. Prioritize products and regions with the strongest revenue; test bundles for weaker performers.")
